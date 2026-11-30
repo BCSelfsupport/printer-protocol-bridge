@@ -285,10 +285,18 @@ export function ConveyorPanel() {
 
   const handleStart = () => {
     if (catalogState.total === 0 && !confirm("No catalog loaded — every bottle will be a miss-print. Start anyway?")) return;
-    conveyorSim.start();
+    // Production + CSV: the real photocell paces the line. Feed catalog codes
+    // into both printers instead of running synthetic bottles (which would
+    // compete for the same 1-1 buffers).
+    if (liveMode && productionMode && !pair.autoCodeMode) {
+      twinDispatcher.startPhotocellMirror({ autoCode: false });
+    } else {
+      conveyorSim.start();
+    }
     setRunning(true);
   };
   const handleStop = () => {
+    if (twinDispatcher.isCsvFeedRunning()) twinDispatcher.stopPhotocellMirror();
     conveyorSim.stop();
     setRunning(false);
   };

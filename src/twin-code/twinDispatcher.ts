@@ -1142,6 +1142,8 @@ export interface TwinDispatchOptions {
    * push so its DataMatrix encodes the same serial. B just gets a Print Go.
    */
   autoCode?: boolean;
+  /** Internal: issued by the CSV photocell feed loop. */
+  fromFeed?: boolean;
 }
 
 export interface TwinDispatcherOptions {
@@ -1331,6 +1333,7 @@ class TwinDispatcher {
   private mirrorVirtualBottleId = 1_000_000; // virtual ids so they don't clash with sim bottles
 
   isBound() { return !!(this.a && this.b); }
+  isCsvFeedRunning() { return this.feedRunning; }
 
   /** Subscribe to photocell-mirror state updates. */
   subscribePhotocellMirror(fn: (state: PhotocellMirrorState) => void): () => void {
@@ -1487,8 +1490,12 @@ class TwinDispatcher {
    */
   startPhotocellMirror(opts?: { autoCode?: boolean }) {
     if (!this.a) return;
-    if (this.mirrorTimer !== null) return;
+    if (this.mirrorTimer !== null || this.feedRunning) return;
     this.mirrorAutoCode = !!opts?.autoCode;
+    // CSV (catalog) mode: the printers sit in 1-1 mode and will ignore the
+    // photocell until each one has a ^MD frame buffered. Feed codes instead
+    // of passively polling ^CN, otherwise nothing ever prints.
+    if (!this.mirrorAutoCode) { this.startCsvPhotocellFeed(); return; }
     this.mirrorBaseline = null;
     this.mirrorLast = null;
     this.mirrorRecentTicks = [];
@@ -1565,7 +1572,52 @@ class TwinDispatcher {
     this.mirrorTimer = window.setInterval(tick, 400);
   }
 
+  private feedRunning = false;
+  private feedGeneration = 0;
+
+  /**
+   * Production mode with a CSV catalog: pre-load the next catalog code into
+   * both printers (^MD, no Print Go) and wait for R/T/C. The real photocell
+   * releases each print. Codes are consumed only after both sides confirm, so
+   * an idle line (C-timeout without any T) simply re-loads the same code.
+   */
+  private startCsvPhotocellFeed() {
+    this.feedRunning = true;
+    const gen = ++this.feedGeneration;
+    this.mirrorRecentTicks = [];
+    this.mirrorState = { active: true, count: 0, lastTickAt: 0, bpm: 0 };
+    this.notifyMirror();
+    const alive = () => this.feedRunning && gen === this.feedGeneration && !!this.a && !!this.b;
+    const loop = async () => {
+      while (alive()) {
+        const serial = catalogModule.peek();
+        if (!serial) { await new Promise((r) => setTimeout(r, 500)); continue; }
+        const res = await this.dispatch(serial, { requireTrigger: true, fromFeed: true });
+        if (!alive()) break;
+        const sawT = /T/.test(res.aAcks ?? '') || /T/.test(res.bAcks ?? '');
+        if (res.ok) {
+          catalogModule.dispense();
+          this.recordMirroredPrint(serial);
+        } else if (!sawT) {
+          // No product reached the photocell (or link hiccup) — nothing was
+          // printed. Keep the same code; dispatch() resyncs buffers first.
+          console.info('[TwinDispatcher] csv-feed: no print, reloading', { serial, reason: res.reason });
+          await new Promise((r) => setTimeout(r, 250));
+        } else {
+          // A side saw the photocell but did not complete cleanly: treat the
+          // code as missed so it is never printed twice.
+          console.warn('[TwinDispatcher] csv-feed: partial print, marking missed', { serial, reason: res.reason });
+          catalogModule.dispense();
+          this.recordMirroredPrint(null);
+        }
+      }
+    };
+    void loop();
+  }
+
   stopPhotocellMirror() {
+    this.feedRunning = false;
+    this.feedGeneration++;
     if (this.mirrorTimer !== null) {
       window.clearInterval(this.mirrorTimer);
       this.mirrorTimer = null;
@@ -1577,10 +1629,13 @@ class TwinDispatcher {
     this.notifyMirror();
   }
 
-  private recordMirroredPrint() {
+  private recordMirroredPrint(fedSerial?: string | null) {
     let serial: string | null = null;
     let bottleId: number;
-    if (this.mirrorAutoCode) {
+    if (fedSerial !== undefined) {
+      serial = fedSerial;
+      bottleId = this.mirrorVirtualBottleId++;
+    } else if (this.mirrorAutoCode) {
       const r = autoCodeSerialMirror.next();
       serial = r ? r.serial : null;
       // SINGLE SOURCE OF TRUTH for sync: in Auto-Code Mode the printer's
@@ -1834,6 +1889,8 @@ class TwinDispatcher {
    */
   async dispatch(serial: string, opts?: TwinDispatchOptions): Promise<TwinDispatchResult> {
     if (!this.a || !this.b) return { serial, ok: false, reason: 'not-bound' };
+    // Only one sender may own the 1-1 buffers at a time.
+    if (this.feedRunning && !opts?.fromFeed) return { serial, ok: false, reason: 'csv-feed-active' };
     if (this.needsResync && !opts?.autoCode) {
       const rs = await this.resyncBuffers();
       if (!rs.ok) return { serial, ok: false, reason: `resync-failed: ${rs.error ?? 'unknown'}` };

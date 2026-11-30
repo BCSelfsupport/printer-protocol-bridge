@@ -17,3 +17,4 @@
 - Desktop and relay Windows ping checks share echo-reply validation for the requested address; a successful process exit can also mean destination unreachable.
 - Master-PC sharing lives in Electron's encrypted, certificate-pinned LAN service; host-side licence checks, per-viewer credentials and IPC/legacy-relay denials enforce read-only access rather than UI visibility.
 - Viewer mode mounts separately from printer-control hooks; share only observed, timestamped service fields and Master-owned paginated reporting history so viewers never open printer sockets or invent missing readings.
+- TwinCode Production mode with a CSV catalog feeds each code into both printers (^MD, no Print Go) through the dispatcher's feed loop and consumes it only after R/T/C — printers in 1-1 mode ignore the photocell without buffered data; the ^CN mirror is for Auto-Code only.
