@@ -427,7 +427,7 @@ function ConveyorAutoControls({ consumed, elapsedSec, productionMode }: { consum
               ? 'border-emerald-500/60 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
               : 'border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400'
           }`}
-          title="Production mode — the printer's hardware photocell triggers each print. Counts mirror live from ^CN polling."
+          title="Production mode — the printer's hardware photocell triggers each print. With a CSV loaded, CodeSync loads each code into both printers first."
         >
           <span className="relative flex h-2 w-2">
             <span className={`absolute inline-flex h-full w-full rounded-full ${live ? 'bg-emerald-500 animate-ping opacity-75' : 'bg-amber-500'}`} />

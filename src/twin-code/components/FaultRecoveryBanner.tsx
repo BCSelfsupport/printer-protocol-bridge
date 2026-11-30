@@ -1,3 +1,4 @@
+import { twinDispatcher } from "@/twin-code/twinDispatcher";
 /**
  * Twin Code — Fault Recovery Banner.
  *
@@ -57,7 +58,7 @@ export function FaultRecoveryBanner() {
     // Only restart the conveyor if a production run is still active. After a
     // run has auto-finalized (target reached / catalog exhausted), restarting
     // the line would dispatch unbatched bottles with no audit boundary.
-    if (productionRun.getState().active && !conveyorSim.isRunning()) {
+    if (productionRun.getState().active && !conveyorSim.isRunning() && !twinDispatcher.isCsvFeedRunning()) {
       conveyorSim.start();
     }
   };
