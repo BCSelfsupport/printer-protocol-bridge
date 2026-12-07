@@ -63,7 +63,7 @@ interface TntAPI {
 interface AppAPI {
   getVersion: () => Promise<string>;
   checkForUpdates: () => void;
-  installUpdate: () => void;
+  installUpdate: () => Promise<{ success: boolean; error?: string }>;
   toggleFullscreen: () => Promise<{ fullscreen: boolean }>;
   isFullscreen: () => Promise<boolean>;
   getUpdateState: () => Promise<{ stage: string; info: { version: string } | null; progress: { percent: number; bytesPerSecond: number } | null }>;
@@ -98,9 +98,10 @@ interface ElectronAPI {
   relay: RelayAPI;
   tnt: TntAPI;
   app: AppAPI;
-  onUpdateAvailable: (callback: (info: { version: string }) => void) => void;
-  onUpdateDownloadProgress: (callback: (progress: { percent: number; bytesPerSecond: number; transferred: number; total: number }) => void) => void;
-  onUpdateDownloaded: (callback: (info: { version: string }) => void) => void;
+  onUpdateAvailable: (callback: (info: { version: string }) => void) => () => void;
+  onUpdateDownloadProgress: (callback: (progress: { percent: number; bytesPerSecond: number; transferred: number; total: number }) => void) => () => void;
+  onUpdateDownloaded: (callback: (info: { version: string }) => void) => () => void;
+  onUpdateInstallError: (callback: (message: string) => void) => () => void;
   onPrinterConnectionLost: (callback: (payload: { printerId: number }) => void) => void;
   onRelayInfo: (callback: (info: { port: number; ips: string[] }) => void) => void;
   onPollingPauseChanged: (callback: (paused: boolean) => void) => void;

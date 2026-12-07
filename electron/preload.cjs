@@ -91,13 +91,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Update events
   onUpdateAvailable: (callback) => {
-    ipcRenderer.on('update-available', (event, info) => callback(info));
+    const handler = (_event, info) => callback(info);
+    ipcRenderer.on('update-available', handler);
+    return () => ipcRenderer.removeListener('update-available', handler);
   },
   onUpdateDownloadProgress: (callback) => {
-    ipcRenderer.on('update-download-progress', (event, progress) => callback(progress));
+    const handler = (_event, progress) => callback(progress);
+    ipcRenderer.on('update-download-progress', handler);
+    return () => ipcRenderer.removeListener('update-download-progress', handler);
   },
   onUpdateDownloaded: (callback) => {
-    ipcRenderer.on('update-downloaded', (event, info) => callback(info));
+    const handler = (_event, info) => callback(info);
+    ipcRenderer.on('update-downloaded', handler);
+    return () => ipcRenderer.removeListener('update-downloaded', handler);
+  },
+  onUpdateInstallError: (callback) => {
+    const handler = (_event, message) => callback(message);
+    ipcRenderer.on('update-install-error', handler);
+    return () => ipcRenderer.removeListener('update-install-error', handler);
   },
 
   // Printer events

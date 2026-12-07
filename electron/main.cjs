@@ -696,7 +696,28 @@ ipcMain.handle('app:check-for-updates', () => {
 });
 
 ipcMain.handle('app:install-update', () => {
-  autoUpdater?.quitAndInstall?.();
+  if (!autoUpdater || cachedUpdateState.stage !== 'ready') {
+    return { success: false, error: 'The update is not ready to install. Please download it again.' };
+  }
+
+  const updateInfo = cachedUpdateState.info;
+  cachedUpdateState = { stage: 'installing', info: updateInfo, progress: null };
+  logToFile(`[event] Preparing installer for update: ${updateInfo?.version || 'unknown'}`);
+
+  // Return immediately so the renderer can show progress while Windows starts
+  // the NSIS installer. quitAndInstall closes this app before Setup opens.
+  setImmediate(() => {
+    try {
+      autoUpdater.quitAndInstall(false, false);
+    } catch (err) {
+      const message = err?.message || 'The Windows installer could not be started.';
+      logToFile(`[event] Installer start error: ${message}`);
+      cachedUpdateState = { stage: 'ready', info: updateInfo, progress: null };
+      safeSend('update-install-error', message);
+    }
+  });
+
+  return { success: true };
 });
 
 ipcMain.handle('app:get-version', () => {
