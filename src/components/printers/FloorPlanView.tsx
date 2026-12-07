@@ -29,7 +29,7 @@ function EquipmentNodeView({ data, selected }: NodeProps<EquipmentNode>) {
     <div className="floor-node-content relative" style={{ transform: `scale(${item.scale / 100})`, width: 220 }}>
       {(item.kind === 'printer' || item.kind === 'label') && <div className={cn('floor-node-label flex items-center justify-center gap-2 px-1 text-sm font-semibold text-foreground text-center break-words', item.kind === 'label' && 'min-h-10 border rounded bg-card px-3')} style={item.kind === 'label' ? { transform: `rotate(${item.rotation}deg)` } : { position: 'relative', zIndex: 1, marginBottom: -46 }}>
         {printer && <span title={statusNames[floorPrinterStatus(printer)]} className={cn('h-3 w-3 shrink-0 rounded-full', lightClasses[floorPrinterStatus(printer)])} />}
-        <span>{printer ? `${printer.name} · ID ${printer.id}` : item.label}</span>
+        <span>{printer ? `${printer.name} · ${printer.lineId?.trim() || `ID ${printer.id}`}` : item.label}</span>
       </div>}
       {item.kind !== 'label' && <div className="floor-symbol relative" style={{ transform: `rotate(${item.rotation}deg)`, marginTop: item.kind === 'roundtable' ? -55 : item.kind === 'labeler' ? -35 : undefined }}><FloorEquipment kind={item.kind} headSide={item.headSide} width={item.width} status={printer ? floorPrinterStatus(printer) : undefined} />
         {/* Name turns with the machine so it sits beside the line; flipped when it would read upside down. */}
@@ -162,7 +162,7 @@ function FloorPlanEditor({ printers, onOpenPrinter, onService }: Props) {
           <Button variant="outline" className="w-full" size="sm" draggable onDragStart={e => e.dataTransfer.setData('application/codesync-floor', 'label')} onClick={() => add('label')}><Tag className="h-4 w-4 mr-2" />Add Line Tag</Button>
         </section>
         <section><h3 className="text-xs uppercase text-muted-foreground font-semibold mb-2">Unplaced printers · {unplaced.length}</h3>
-          {unplaced.map(p => <Button key={p.id} className="w-full justify-start h-auto min-h-10 mb-1 whitespace-normal text-left" variant="outline" draggable onDragStart={e => e.dataTransfer.setData('application/codesync-floor', `printer:${p.id}`)} onClick={() => add('printer', p)}><PrinterIcon className="h-4 w-4 mr-2 shrink-0" />{p.name} · ID {p.id}</Button>)}
+          {unplaced.map(p => <Button key={p.id} className="w-full justify-start h-auto min-h-10 mb-1 whitespace-normal text-left" variant="outline" draggable onDragStart={e => e.dataTransfer.setData('application/codesync-floor', `printer:${p.id}`)} onClick={() => add('printer', p)}><PrinterIcon className="h-4 w-4 mr-2 shrink-0" />{p.name} · {p.lineId?.trim() || `ID ${p.id}`}</Button>)}
         </section>
         <section className="space-y-2 border-t pt-3"><h3 className="text-xs uppercase text-muted-foreground font-semibold">Snap to grid</h3>
           <div className="grid grid-cols-4 gap-1">{[0, 10, 20, 50].map(v => <Button key={v} size="sm" variant={snap === v ? 'default' : 'outline'} aria-pressed={snap === v} className="px-1" onClick={() => setSnap(v)}>{v === 0 ? 'Off' : v === 10 ? 'Fine' : v === 20 ? 'Med' : 'Large'}</Button>)}</div>
@@ -205,7 +205,7 @@ function FloorPlanEditor({ printers, onOpenPrinter, onService }: Props) {
       </div>
     </div>
     <div className="border-t flex flex-wrap gap-4 px-4 py-2 text-xs text-muted-foreground">{(['healthy', 'warning', 'fault', 'offline'] as const).map(s => <span key={s} className="flex items-center gap-1.5"><i className={cn('w-2 h-2 rounded-full', lightClasses[s])} />{s === 'offline' ? 'Offline / unknown' : statusNames[s]}</span>)}</div>
-    <Dialog open={!!overview} onOpenChange={open => { if (!open) setOverviewId(null); }}><DialogContent className="max-h-[85vh] overflow-auto"><DialogHeader><DialogTitle>{overview?.name} · ID {overview?.id}</DialogTitle></DialogHeader>{overview && <>
+    <Dialog open={!!overview} onOpenChange={open => { if (!open) setOverviewId(null); }}><DialogContent className="max-h-[85vh] overflow-auto"><DialogHeader><DialogTitle>{overview?.name} · {overview?.lineId?.trim() || `ID ${overview?.id}`}</DialogTitle></DialogHeader>{overview && <>
       <div className="flex justify-center"><FloorEquipment kind="printer" status={floorPrinterStatus(overview)} /></div>
       <div className="flex items-center gap-2"><i className={cn('h-3 w-3 rounded-full', lightClasses[floorPrinterStatus(overview)])} />{statusNames[floorPrinterStatus(overview)]}</div>
       <dl className="grid grid-cols-2 gap-x-5 gap-y-3 text-sm">{[['Address', `${overview.ipAddress}:${overview.port}`], ['Line', overview.lineId ?? '—'], ['Selected message', overview.currentMessage ?? 'Unknown'], ['Jet', overview.jetRunning === undefined ? 'Unknown' : overview.jetRunning ? 'Running' : 'Stopped'], ['Ink', overview.isAvailable ? overview.inkLevel ?? 'Unknown' : 'Unknown'], ['Makeup', overview.isAvailable ? overview.makeupLevel ?? 'Unknown' : 'Unknown'], ['Print count', overview.isAvailable ? overview.printCount?.toLocaleString() ?? 'Unknown' : 'Unknown'], ['Model', overview.printerModel ?? 'Unknown']].map(([label, value]) => <div key={label}><dt className="text-muted-foreground text-xs">{label}</dt><dd className="font-medium break-words">{value}</dd></div>)}</dl>
