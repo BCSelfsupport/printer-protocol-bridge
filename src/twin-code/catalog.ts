@@ -46,6 +46,10 @@ export interface LedgerRecord {
   wallAt: number;
   /** bottle index in the run. */
   bottleIndex: number;
+  /** Missed records only: why the code was not confirmed on both printers. */
+  reason?: string;
+  /** Missed records only: printer the failure is attributed to. */
+  side?: "A" | "B" | "both" | "unknown";
 }
 
 export interface CatalogState {
@@ -320,13 +324,19 @@ class Catalog {
     }
   }
 
-  recordMissed(bottleIndex: number) {
+  /**
+   * Record a miss. Pass the code that was loaded so the affected item can be
+   * reconciled later; it stays withdrawn and is never dispensed again.
+   */
+  recordMissed(bottleIndex: number, detail?: { serial?: string | null; reason?: string; side?: LedgerRecord["side"] }) {
     this.records.push({
-      serial: "",
+      serial: detail?.serial ?? "",
       outcome: "missed",
       at: performance.now(),
       wallAt: Date.now(),
       bottleIndex,
+      ...(detail?.reason ? { reason: detail.reason } : {}),
+      ...(detail?.side ? { side: detail.side } : {}),
     });
     this.state = {
       ...this.state,

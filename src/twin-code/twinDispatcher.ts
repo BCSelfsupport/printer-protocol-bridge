@@ -29,6 +29,7 @@ import type { Printer } from '@/types/printer';
 import type { TwinPairState } from '@/twin-code/twinPairStore';
 import { buildAutoCodeSeed, buildSeedCommands, seedForSide, LOADING_SEED, LOADING_MESSAGE_NAME, type MessageSeed } from '@/twin-code/messageSeeds';
 import { catalog as catalogModule } from '@/twin-code/catalog';
+import { interruptionLog, csvFeedDisposition } from '@/twin-code/interruptionLog';
 import { profilerBus as profilerBusModule } from '@/twin-code/profilerBus';
 import { autoCodeSerial as autoCodeSerialMirror } from '@/twin-code/autoCodeSerial';
 
@@ -416,7 +417,7 @@ class PrinterSession {
         this.inFlight = [];
         drained.forEach(p => {
           clearTimeout(p.rTimer); clearTimeout(p.cTimer);
-          p.resolve({ ok: false, reason: payload.code === 'JET_STOP' ? 'jet-stop' : 'def-off' });
+          p.resolve({ ok: false, reason: payload.code === 'JET_STOP' ? 'jet-stop' : 'def-off', acks: p.acks ?? '', sawT: p.tT != null });
         });
         return;
       }
@@ -1026,13 +1027,15 @@ class PrinterSession {
    * has already failed — no point waiting out the 30s C-timeout).
    * Does NOT exit 1-1 mode; the caller still owns the lifecycle.
    */
-  abortInFlight(reason = 'partner-failed') {
+  abortInFlight(reason = 'partner-failed'): number {
     const drained = [...this.inFlight];
     this.inFlight = [];
     drained.forEach(p => {
       clearTimeout(p.rTimer); clearTimeout(p.cTimer);
-      p.resolve({ ok: false, reason });
+      // Keep the replies already seen so a trigger before the abort is not lost.
+      p.resolve({ ok: false, reason, acks: p.acks ?? '', sawT: p.tT != null });
     });
+    return drained.length;
   }
 
   async exit(): Promise<void> {
@@ -1574,6 +1577,8 @@ class TwinDispatcher {
 
   private feedRunning = false;
   private feedGeneration = 0;
+  /** Resolves when the feed loop has exited and loaded data has been cleared. */
+  private feedSettled: Promise<void> = Promise.resolve();
 
   /**
    * Production mode with a CSV catalog: pre-load the next catalog code into
@@ -1593,31 +1598,47 @@ class TwinDispatcher {
         const serial = catalogModule.peek();
         if (!serial) { await new Promise((r) => setTimeout(r, 500)); continue; }
         const res = await this.dispatch(serial, { requireTrigger: true, fromFeed: true });
-        if (!alive()) break;
-        const sawT = /T/.test(res.aAcks ?? '') || /T/.test(res.bAcks ?? '');
-        if (res.ok) {
-          catalogModule.dispense();
-          this.recordMirroredPrint(serial);
-        } else if (!sawT) {
-          // No product reached the photocell (or link hiccup) — nothing was
-          // printed. Keep the same code; dispatch() resyncs buffers first.
-          console.info('[TwinDispatcher] csv-feed: no print, reloading', { serial, reason: res.reason });
-          await new Promise((r) => setTimeout(r, 250));
-        } else {
+        const running = alive();
+        // The catalog may have been reset or swapped while we waited.
+        const stillNext = catalogModule.peek() === serial;
+        const outcome = csvFeedDisposition(res);
+        if (outcome === 'printed') {
+          // Printed on both sides — account for it even if Stop was pressed
+          // while it was in flight, so the code can never be issued again.
+          if (stillNext) { catalogModule.dispense(); this.recordMirroredPrint(serial); }
+          interruptionLog.resolve(serial, 'recovered');
+        } else if (outcome === 'missed') {
           // A side saw the photocell but did not complete cleanly: treat the
           // code as missed so it is never printed twice.
           console.warn('[TwinDispatcher] csv-feed: partial print, marking missed', { serial, reason: res.reason });
-          catalogModule.dispense();
-          this.recordMirroredPrint(null);
+          const ev = interruptionLog.recordFailure({ source: 'csv-feed', serial, result: res, final: 'missed' });
+          if (stillNext) {
+            catalogModule.dispense();
+            this.recordMirroredPrint(null, { serial, reason: res.reason, side: ev.side });
+          }
+        } else if (!running) {
+          // Stopped with nothing printed: the code stays next in the catalog.
+          interruptionLog.resolve(serial, 'stopped');
+        } else {
+          // No product reached the photocell (or link hiccup) — nothing was
+          // printed. Keep the same code; dispatch() resyncs buffers first.
+          console.info('[TwinDispatcher] csv-feed: no print, reloading', { serial, reason: res.reason });
+          interruptionLog.recordFailure({ source: 'csv-feed', serial, result: res });
+          await new Promise((r) => setTimeout(r, 250));
         }
+        if (!running) break;
       }
     };
-    void loop();
+    this.feedSettled = loop().catch((e) => { console.warn('[TwinDispatcher] csv-feed loop error', e); });
   }
 
+  /** Resolves once a stopped CSV feed has finished accounting and cleared the printers. */
+  whenCsvFeedSettled(): Promise<void> { return this.feedSettled; }
+
   stopPhotocellMirror() {
+    const wasFeeding = this.feedRunning;
     this.feedRunning = false;
-    this.feedGeneration++;
+    const gen = ++this.feedGeneration;
     if (this.mirrorTimer !== null) {
       window.clearInterval(this.mirrorTimer);
       this.mirrorTimer = null;
@@ -1627,9 +1648,26 @@ class TwinDispatcher {
     this.mirrorRecentTicks = [];
     this.mirrorState = { active: false, count: 0, lastTickAt: 0, bpm: 0 };
     this.notifyMirror();
+    if (wasFeeding) {
+      // A code is still loaded in both printers and would print, unrecorded,
+      // on the next photocell trip. Release the wait now and empty the
+      // buffers (same ^ME/^MB clear used after a failed dispatch).
+      const loaded = (this.a?.abortInFlight('stopped') ?? 0) + (this.b?.abortInFlight('stopped') ?? 0);
+      if (loaded > 0) this.needsResync = true;
+      const loopDone = this.feedSettled;
+      this.feedSettled = loopDone.then(async () => {
+        // Nothing was loaded, unbound (unbind exits 1-1 mode itself) or already restarted.
+        if (loaded === 0 || !this.a || !this.b || this.feedRunning || gen !== this.feedGeneration) return;
+        const rs = await this.resyncBuffers().catch((e) => ({ ok: false, error: String(e) }));
+        if (!rs.ok) console.warn('[TwinDispatcher] csv-feed stop: buffer clear failed, will retry before next dispatch', rs.error);
+      });
+    }
   }
 
-  private recordMirroredPrint(fedSerial?: string | null) {
+  private recordMirroredPrint(
+    fedSerial?: string | null,
+    miss?: { serial?: string | null; reason?: string; side?: 'A' | 'B' | 'both' | 'unknown' },
+  ) {
     let serial: string | null = null;
     let bottleId: number;
     if (fedSerial !== undefined) {
@@ -1653,10 +1691,10 @@ class TwinDispatcher {
       try {
         catalogModule.recordPrinted(serial, bottleId);
       } catch { /* dup guard — convert to miss */
-        catalogModule.recordMissed(bottleId);
+        catalogModule.recordMissed(bottleId, { serial, reason: 'duplicate-serial' });
       }
     } else {
-      catalogModule.recordMissed(bottleId);
+      catalogModule.recordMissed(bottleId, miss);
     }
     // Cycle time = wall-clock interval between consecutive photocell triggers.
     // We don't have per-stage T1..T3 instrumentation in mirror mode (the
@@ -1891,9 +1929,14 @@ class TwinDispatcher {
     if (!this.a || !this.b) return { serial, ok: false, reason: 'not-bound' };
     // Only one sender may own the 1-1 buffers at a time.
     if (this.feedRunning && !opts?.fromFeed) return { serial, ok: false, reason: 'csv-feed-active' };
+    const feedGen = this.feedGeneration;
     if (this.needsResync && !opts?.autoCode) {
       const rs = await this.resyncBuffers();
       if (!rs.ok) return { serial, ok: false, reason: `resync-failed: ${rs.error ?? 'unknown'}` };
+      // Stop pressed while the printers were being cleared: load nothing.
+      if (opts?.fromFeed && (!this.feedRunning || feedGen !== this.feedGeneration)) {
+        return { serial, ok: false, reason: 'stopped' };
+      }
     }
     const res = await this.dispatchOnce(serial, opts);
     if (!res.ok) this.needsResync = true;
@@ -1908,7 +1951,17 @@ class TwinDispatcher {
    * (^ME/^MB empties the print buffer) and re-select the bound message.
    * Counters are left untouched so the serial sequence is preserved.
    */
+  private resyncInFlight: Promise<{ ok: boolean; error?: string }> | null = null;
+
   async resyncBuffers(): Promise<{ ok: boolean; error?: string }> {
+    // Only one clear at a time: a stop and the next dispatch may both ask.
+    if (this.resyncInFlight) return this.resyncInFlight;
+    const run = this.resyncBuffersOnce();
+    this.resyncInFlight = run;
+    try { return await run; } finally { if (this.resyncInFlight === run) this.resyncInFlight = null; }
+  }
+
+  private async resyncBuffersOnce(): Promise<{ ok: boolean; error?: string }> {
     if (!this.a || !this.b) return { ok: false, error: 'not-bound' };
     if (this.opts.autoCodeMode) { this.needsResync = false; return { ok: true }; }
     const a = this.a, b = this.b;

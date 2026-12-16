@@ -23,6 +23,7 @@ import { catalog } from "./catalog";
 import { faultGuard } from "./faultGuard";
 import { twinPairStore } from "./twinPairStore";
 import { autoCodeSerial } from "./autoCodeSerial";
+import { interruptionLog } from "./interruptionLog";
 
 /**
  * Pluggable per-bottle dispatcher. When set (e.g. via `setLiveDispatcher`),
@@ -379,13 +380,14 @@ class ConveyorSim {
             bottle.state = "missed";
             bottle.cycleMs = cycleMs;
             bottle.skewMs = skewMs;
-            catalog.recordMissed(bottle.id);
+            catalog.recordMissed(bottle.id, { serial, reason: "duplicate-serial" });
           }
         } else {
           bottle.state = "missed";
           bottle.cycleMs = cycleMs;
           bottle.skewMs = skewMs;
-          catalog.recordMissed(bottle.id);
+          const ev = interruptionLog.recordFailure({ source: "conveyor", serial, result: res, final: "missed" });
+          catalog.recordMissed(bottle.id, { serial, reason: res.reason, side: ev.side });
         }
 
         // Wire the result through the fault guard — it may auto-pause the
@@ -407,7 +409,7 @@ class ConveyorSim {
       }).catch((err) => {
         // Silent fault — record as miss-print
         bottle.state = "missed";
-        catalog.recordMissed(bottle.id);
+        catalog.recordMissed(bottle.id, { serial, reason: "dispatch-error" });
         console.warn('[twin-live] dispatch error', err);
       });
       // Avoid blocking the next photocell — measurements arrive async via .then
@@ -449,7 +451,7 @@ class ConveyorSim {
       } catch (err) {
         console.error('[twin-sim] duplicate-serial guard:', err);
         bottle.state = "missed";
-        catalog.recordMissed(bottle.id);
+        catalog.recordMissed(bottle.id, { serial, reason: "duplicate-serial" });
       }
     }, settleAfterMs);
 

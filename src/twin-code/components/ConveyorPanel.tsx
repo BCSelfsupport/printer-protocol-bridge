@@ -21,6 +21,7 @@ import { twinDispatcher } from "../twinDispatcher";
 import { faultGuard } from "../faultGuard";
 import { usePrinterStorage } from "@/hooks/usePrinterStorage";
 import { useProductionMode } from "../printGoMode";
+import { interruptionLog } from "../interruptionLog";
 
 interface BenchCsvResult {
   requested: number;
@@ -230,7 +231,8 @@ export function ConveyorPanel() {
           catalog.recordPrinted(serial, i);
         } else {
           failed++;
-          catalog.recordMissed(i);
+          const ev = interruptionLog.recordFailure({ source: 'bench', serial, result: res, final: 'missed' });
+          catalog.recordMissed(i, { serial, reason: res.reason, side: ev.side });
         }
 
         profilerBus.push({

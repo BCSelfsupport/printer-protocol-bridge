@@ -123,11 +123,16 @@ export function ProductionRunBar() {
       // doesn't have to click two buttons to fully stop the line.
       conveyorSim.stop();
       const exp = await productionRun.stop();
+      // Same as the automatic end of a run: in Production mode the photocell
+      // prints on its own, so switch printing off or bottles keep being
+      // marked after the run is sealed. Starting the next run switches it on.
+      const inhibited = productionMode && twinDispatcher.isBound();
+      if (inhibited) await twinDispatcher.inhibitPrinting().catch(() => {});
       setConfirmStop(false);
       if (exp) {
         toast({
           title: `Run ${exp.meta.lotNumber} completed`,
-          description: `${exp.summary.printed.toLocaleString()} printed · ${exp.summary.missed.toLocaleString()} missed · yield ${exp.summary.yieldPct.toFixed(2)}%`,
+          description: `${exp.summary.printed.toLocaleString()} printed · ${exp.summary.missed.toLocaleString()} missed · yield ${exp.summary.yieldPct.toFixed(2)}%${exp.interruptions?.length ? ` · ${exp.interruptions.length} interruption${exp.interruptions.length === 1 ? "" : "s"} in report` : ""}${inhibited ? ". Printing switched off — starting the next run switches it back on." : ""}`,
         });
       }
     } finally {

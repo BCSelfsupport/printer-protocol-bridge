@@ -43,6 +43,7 @@ import { profilerBus } from "./profilerBus";
 import { computeHeadroom, cycleBudgetForBpm, DEFAULT_SAFETY_FACTOR } from "./throughputHeadroom";
 import { twinPairStore } from "./twinPairStore";
 import { autoCodeSerial } from "./autoCodeSerial";
+import { interruptionLog, describeInterruption, type InterruptionEvent } from "./interruptionLog";
 
 const ACTIVE_RUN_KEY = "twincode.activeRun.v1";
 
@@ -145,6 +146,11 @@ export interface ProductionRunExport {
   summary: ProductionRunSummary;
   /** Ordered audit lines — one per dispatched bottle. */
   records: LedgerRecord[];
+  /**
+   * Interruptions during the run: affected printer and code, start/end time,
+   * failure reason and how it ended — including ones the pair recovered from.
+   */
+  interruptions?: InterruptionEvent[];
   /** SHA-256 hex over the JSON-serialized records. */
   recordsHash: string;
   /** SHA-256 hex over `meta + summary + recordsHash` — the "signature". */
@@ -315,6 +321,10 @@ class ProductionRunStore {
     // anything. This guarantees no more photocell crossings between "run is
     // ending" and "run is sealed".
     try { conveyorSim.stop(); } catch { /* ignore */ }
+    // Same for the CSV photocell feed (manual stop and auto-stop alike): stop
+    // loading codes, clear the one already in the printers, and let the feed
+    // finish accounting so a print in flight lands inside this run's records.
+    await haltCsvFeed();
     // Also disarm the fault-recovery auto-resume — when the run is over,
     // an inbound fault must NOT silently restart the line.
     faultGuard.reset();
@@ -342,12 +352,16 @@ class ProductionRunStore {
     const records = catalog.getRecords().slice(meta.recordsStartIdx, recordsEndIdx);
     const summary = computeSummary(meta, records, endedAt);
     const recordsHash = await sha256Hex(JSON.stringify(records));
-    const documentHash = await sha256Hex(JSON.stringify({ meta, summary, recordsHash }));
+    const interruptions = interruptionLog.between(meta.startedAt, endedAt);
+    const documentHash = await sha256Hex(JSON.stringify(
+      interruptions.length ? { meta, summary, recordsHash, interruptions } : { meta, summary, recordsHash },
+    ));
     const exportObj: ProductionRunExport = {
       v: 1,
       meta,
       summary,
       records,
+      interruptions,
       recordsHash,
       documentHash,
       exportedAt: new Date().toISOString(),
@@ -375,6 +389,7 @@ class ProductionRunStore {
     // Halt the line BEFORE clearing the active marker, otherwise the conveyor
     // keeps spawning bottles into a "no run active" void.
     try { conveyorSim.stop(); } catch { /* ignore */ }
+    void haltCsvFeed();
     try { faultGuard.reset(); } catch { /* ignore */ }
     this.state = { ...this.state, active: null };
     this.clearPersistedActive();
@@ -496,6 +511,9 @@ class ProductionRunStore {
       // this, but doing it here closes the gap between "watcher fires" and
       // "stop() actually runs.")
       try { conveyorSim.stop(); } catch { /* ignore */ }
+      // Stop the CSV feed in the same instant so it does not load the code
+      // after the last one into the printers.
+      void haltCsvFeed();
       // Defer one tick so the catalog notify loop completes cleanly.
       Promise.resolve().then(async () => {
         try {
@@ -568,6 +586,22 @@ class ProductionRunStore {
   }
 }
 
+/**
+ * Stop the CSV photocell feed (if running) and wait, briefly, for it to finish
+ * accounting and clear the code loaded in both printers. The stop itself is
+ * synchronous; only the wait is async and it is capped so a slow printer
+ * cannot hold up sealing the run.
+ */
+async function haltCsvFeed(): Promise<void> {
+  try {
+    if (twinDispatcher.isCsvFeedRunning()) twinDispatcher.stopPhotocellMirror();
+    await Promise.race([
+      twinDispatcher.whenCsvFeedSettled(),
+      new Promise<void>((r) => setTimeout(r, 4000)),
+    ]);
+  } catch { /* ignore */ }
+}
+
 function computeSummary(meta: ProductionRunMeta, records: LedgerRecord[], nowMs: number): ProductionRunSummary {
   let printed = 0;
   let missed = 0;
@@ -612,7 +646,10 @@ export function downloadRunCSV(exp: ProductionRunExport) {
     "serial",
     "wallTimestampISO",
     "wallTimestampEpochMs",
+    "missReason",
+    "affectedPrinter",
   ];
+  const interruptions = exp.interruptions ?? [];
 
   // --- Snapshot the run conditions so the recipient can read them without
   //     having to ask. These are captured at EXPORT time (after stop), which
@@ -693,6 +730,14 @@ export function downloadRunCSV(exp: ProductionRunExport) {
         `# [${i + 1}] fp=${s.fingerprint} catalogTotal=${s.catalogTotalAtSwap} swappedAtRecordIdx=${s.recordsIdxAtSwap} swappedAtISO=${new Date(s.swappedAtMs).toISOString()}`
       ),
     ] : []),
+    `#`,
+    `# === Interruptions (${interruptions.length}) ===`,
+    `# Every dispatch that did not complete cleanly on both printers, including`,
+    `# ones the pair recovered from. Printer A / B as bound for this run.`,
+    ...(interruptions.length
+      ? interruptions.map((e, i) => `# [${i + 1}] ${describeInterruption(e)}`)
+      : [`# none recorded`]),
+    `#`,
     `# Records SHA-256: ${exp.recordsHash}`,
     `# Document SHA-256: ${exp.documentHash}`,
     `#`,
@@ -705,6 +750,8 @@ export function downloadRunCSV(exp: ProductionRunExport) {
       csvEscape(r.serial),
       new Date(r.wallAt).toISOString(),
       r.wallAt.toString(),
+      csvEscape(r.reason ?? ""),
+      r.side ?? "",
     ].join(","));
   }
   const blob = new Blob([lines.join("\n")], { type: "text/csv" });
