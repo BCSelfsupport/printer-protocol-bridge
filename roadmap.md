@@ -1,5 +1,8 @@
 # Roadmap
 
+- [x] Prepare a customer-ready TwinCode functionality overview and suggested Authentix engineering tests: 15-page Word/PDF guide with 30 scenarios, same-item pairing, shared-photocell branch risks, timeout/recovery distinctions, reporting and production-integration limitations. All pages visually checked; two overflow pages corrected; 54 existing TwinCode tests pass. Real-printer acceptance remains Authentix's responsibility.
+- [x] Provide Andy with a ready-to-send response email to Thomas accompanying the TwinCode report.
+
 - [ ] Configure Azure Artifact Signing for BestCode and signed CodeSync installer releases; paid Azure subscription confirmed, organisation validation and Public Trust certificate profile still required to remove Windows unknown-publisher blocking.
 - [x] Add immediate update-installation progress and recovery feedback while CodeSync hands off to the Windows installer.
 
