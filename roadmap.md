@@ -1,7 +1,7 @@
 # Roadmap
 
 - [x] TwinCode follow-up to Thomas's test: interruption log in the run report (printer, code, times, reason, outcome), serial/reason kept on missed records, and consistent stop handling (loaded code cleared, in-flight print accounted, manual stop switches printing off like auto-stop). Unit-tested with stand-in printers; not yet run on real printers.
-- [ ] TwinCode sequence-recovery policy: unchanged, waiting on Thomas's test details and agreed acceptance criteria.
+- [ ] TwinCode sequence-recovery policy: unchanged, waiting on Thomas's test details and agreed acceptance criteria. His 18 Dec files (timing log, 91 codes) show no lost or repeated codes and a ~4.7 s outage at …49U, but that code is recorded as a normal print because the second printer completed inside the 30 s wait. Split-trigger detection (flag pairs whose printers saw the photocell more than a set delay apart) is proposed, not built, pending Andy's go-ahead and Thomas's answers on rewinder movement and where the delayed mark landed.
 - [x] Prepare a customer-ready TwinCode functionality overview and suggested Authentix engineering tests: 15-page Word/PDF guide with 30 scenarios, same-item pairing, shared-photocell branch risks, timeout/recovery distinctions, reporting and production-integration limitations. All pages visually checked; two overflow pages corrected; 54 existing TwinCode tests pass. Real-printer acceptance remains Authentix's responsibility.
 - [x] Provide Andy with a ready-to-send response email to Thomas accompanying the TwinCode report.
 
