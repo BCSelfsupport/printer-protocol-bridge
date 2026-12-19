@@ -228,7 +228,8 @@ export function ConveyorPanel() {
         if (res.ok) {
           passed++;
           cycles.push(cycleMs);
-          catalog.recordPrinted(serial, i);
+          const split = interruptionLog.recordSplitTrigger({ source: 'bench', serial, result: res });
+          catalog.recordPrinted(serial, i, split ? { side: split.side as 'A' | 'B', triggerGapMs: split.triggerGapMs! } : null);
         } else {
           failed++;
           const ev = interruptionLog.recordFailure({ source: 'bench', serial, result: res, final: 'missed' });

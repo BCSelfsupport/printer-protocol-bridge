@@ -648,6 +648,8 @@ export function downloadRunCSV(exp: ProductionRunExport) {
     "wallTimestampEpochMs",
     "missReason",
     "affectedPrinter",
+    "flag",
+    "triggerGapMs",
   ];
   const interruptions = exp.interruptions ?? [];
 
@@ -722,6 +724,7 @@ export function downloadRunCSV(exp: ProductionRunExport) {
     `#`,
     `# === Outcome ===`,
     `# Printed: ${exp.summary.printed}  Missed: ${exp.summary.missed}  Yield: ${exp.summary.yieldPct.toFixed(2)}%`,
+    `# Printed with split triggers (hold for inspection): ${exp.records.filter((r) => r.flag === "split-trigger").length}`,
     `# Catalog fingerprint (final): ${exp.meta.catalogFingerprint ?? ""}`,
     ...((exp.meta.catalogSegments && exp.meta.catalogSegments.length > 1) ? [
       `#`,
@@ -752,6 +755,8 @@ export function downloadRunCSV(exp: ProductionRunExport) {
       r.wallAt.toString(),
       csvEscape(r.reason ?? ""),
       r.side ?? "",
+      r.flag ?? "",
+      r.triggerGapMs != null ? r.triggerGapMs.toString() : "",
     ].join(","));
   }
   const blob = new Blob([lines.join("\n")], { type: "text/csv" });

@@ -130,9 +130,10 @@ export function ProductionRunBar() {
       if (inhibited) await twinDispatcher.inhibitPrinting().catch(() => {});
       setConfirmStop(false);
       if (exp) {
+        const splitCount = exp.records.filter((r) => r.flag === "split-trigger").length;
         toast({
           title: `Run ${exp.meta.lotNumber} completed`,
-          description: `${exp.summary.printed.toLocaleString()} printed · ${exp.summary.missed.toLocaleString()} missed · yield ${exp.summary.yieldPct.toFixed(2)}%${exp.interruptions?.length ? ` · ${exp.interruptions.length} interruption${exp.interruptions.length === 1 ? "" : "s"} in report` : ""}${inhibited ? ". Printing switched off — starting the next run switches it back on." : ""}`,
+          description: `${exp.summary.printed.toLocaleString()} printed · ${exp.summary.missed.toLocaleString()} missed · yield ${exp.summary.yieldPct.toFixed(2)}%${splitCount ? ` · ${splitCount} printed with split triggers — hold for inspection` : ""}${exp.interruptions?.length ? ` · ${exp.interruptions.length} interruption${exp.interruptions.length === 1 ? "" : "s"} in report` : ""}${inhibited ? ". Printing switched off — starting the next run switches it back on." : ""}`,
         });
       }
     } finally {

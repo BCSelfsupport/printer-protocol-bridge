@@ -7,9 +7,9 @@
  * or line stopped). Reporting only — this module never decides recovery.
  */
 
-export type InterruptionKind = "no-trigger" | "partial" | "fault";
+export type InterruptionKind = "no-trigger" | "partial" | "fault" | "split-trigger";
 export type InterruptionSide = "A" | "B" | "both" | "unknown";
-export type InterruptionOutcome = "open" | "recovered" | "missed" | "stopped";
+export type InterruptionOutcome = "open" | "recovered" | "missed" | "stopped" | "printed-split";
 export type InterruptionSource = "csv-feed" | "conveyor" | "bench";
 
 /** Subset of TwinDispatchResult the log needs. */
@@ -20,6 +20,9 @@ export interface DispatchLike {
   bReason?: string;
   aAcks?: string;
   bAcks?: string;
+  /** performance.now() ms when each printer reported its trigger (T). */
+  aTriggerAt?: number;
+  bTriggerAt?: number;
 }
 
 export interface InterruptionEvent {
@@ -44,6 +47,26 @@ export interface InterruptionEvent {
   /** Number of failed attempts with this code (1 = no reload yet). */
   attempts: number;
   outcome: InterruptionOutcome;
+  /** Split-trigger events only: time between the two printers' triggers. */
+  triggerGapMs?: number;
+}
+
+/**
+ * A pair whose two printers saw the photocell further apart than this did not
+ * print as one event: the late mark may be on a different item.
+ */
+export const SPLIT_TRIGGER_MS = 250;
+
+/**
+ * For a pair that completed on both printers: which printer triggered late and
+ * by how much, when the gap exceeds SPLIT_TRIGGER_MS. Null when the triggers
+ * were together or either trigger time is unknown.
+ */
+export function splitTrigger(res: DispatchLike): { lateSide: "A" | "B"; gapMs: number } | null {
+  if (!res.ok || res.aTriggerAt == null || res.bTriggerAt == null) return null;
+  const gapMs = Math.abs(res.aTriggerAt - res.bTriggerAt);
+  if (gapMs <= SPLIT_TRIGGER_MS) return null;
+  return { lateSide: res.aTriggerAt > res.bTriggerAt ? "A" : "B", gapMs: Math.round(gapMs) };
 }
 
 /** Reasons that are a consequence of the other side / a stop, not a cause. */
@@ -134,6 +157,29 @@ class InterruptionLog {
     return ev;
   }
 
+  /**
+   * Record a pair that printed on both printers but with split triggers.
+   * Reporting only: the code stays consumed as printed. Returns null when the
+   * triggers were together.
+   */
+  recordSplitTrigger(input: { source: InterruptionSource; serial: string | null; result: DispatchLike; now?: number }): InterruptionEvent | null {
+    const split = splitTrigger(input.result);
+    if (!split) return null;
+    const now = input.now ?? Date.now();
+    const ev: InterruptionEvent = {
+      id: this.seq++, source: input.source, serial: input.serial,
+      kind: "split-trigger", side: split.lateSide,
+      reason: `${split.lateSide} triggered ${(split.gapMs / 1000).toFixed(2)}s after ${split.lateSide === "A" ? "B" : "A"}`,
+      aAcks: input.result.aAcks, bAcks: input.result.bAcks,
+      startedAt: now - split.gapMs, endedAt: now, attempts: 1,
+      outcome: "printed-split", triggerGapMs: split.gapMs,
+    };
+    this.events.push(ev);
+    if (this.events.length > LIMIT) this.events.splice(0, this.events.length - LIMIT);
+    this.persist();
+    return ev;
+  }
+
   /** Close the open event for this code, if any. Returns it when one was closed. */
   resolve(serial: string, outcome: "recovered" | "stopped", now = Date.now()): InterruptionEvent | null {
     const ev = this.events.find((e) => e.outcome === "open" && e.serial === serial);
@@ -166,12 +212,14 @@ const KIND_LABEL: Record<InterruptionKind, string> = {
   "no-trigger": "no trigger on either printer (line idle or trigger lost)",
   partial: "trigger seen on one printer only",
   fault: "printer or link fault",
+  "split-trigger": "printers triggered at different times (late printer shown)",
 };
 const OUTCOME_LABEL: Record<InterruptionOutcome, string> = {
   open: "unresolved when the report was made",
   recovered: "pair printed after reload",
   missed: "code withdrawn as missed - hold affected item for inspection",
   stopped: "line stopped before printing - code kept for next start",
+  "printed-split": "printed, triggers split - late mark may be on a different item, hold affected items for inspection",
 };
 const SIDE_LABEL: Record<InterruptionSide, string> = { A: "A", B: "B", both: "A and B", unknown: "not identified" };
 

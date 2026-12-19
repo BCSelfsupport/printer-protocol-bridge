@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { classifyInterruption, csvFeedDisposition, describeInterruption, interruptionLog } from "./interruptionLog";
+import { classifyInterruption, csvFeedDisposition, describeInterruption, interruptionLog, splitTrigger } from "./interruptionLog";
 import { catalog } from "./catalog";
 
 // Thomas's bench test: trigger cable pulled from printer B. A prints, B never sees the photocell.
@@ -70,5 +70,35 @@ describe("missed ledger records", () => {
     const before = catalog.getRecords().length;
     catalog.recordMissed(7, { serial: "07A286900002U", reason: "B:timeout-C", side: "B" });
     expect(catalog.getRecords()[before]).toMatchObject({ outcome: "missed", serial: "07A286900002U", reason: "B:timeout-C", side: "B", bottleIndex: 7 });
+  });
+});
+
+// Thomas's run of 18 Dec: trigger cable off one printer for about 2.85 s, then
+// reconnected. Both printers finished, so the pair counted as a clean print.
+describe("split triggers on a pair that printed", () => {
+  beforeEach(() => interruptionLog.clear());
+  const printed = { ok: true, aAcks: "RTC", bAcks: "RTC" };
+
+  it("flags the late printer when triggers are more than 0.25 s apart", () => {
+    expect(splitTrigger({ ...printed, aTriggerAt: 1000, bTriggerAt: 3850 })).toEqual({ lateSide: "B", gapMs: 2850 });
+    expect(splitTrigger({ ...printed, aTriggerAt: 1251, bTriggerAt: 1000 })).toEqual({ lateSide: "A", gapMs: 251 });
+  });
+  it("does not flag triggers 0.25 s apart or closer, a failed pair, or unknown trigger times", () => {
+    expect(splitTrigger({ ...printed, aTriggerAt: 1000, bTriggerAt: 1250 })).toBeNull();
+    expect(splitTrigger({ ...printed, aTriggerAt: 1000, bTriggerAt: 1004 })).toBeNull();
+    expect(splitTrigger({ ...cablePulledFromB, aTriggerAt: 1000, bTriggerAt: 5000 })).toBeNull();
+    expect(splitTrigger({ ...printed, aTriggerAt: 1000 })).toBeNull();
+  });
+  it("lists it in the report with the code, late printer and delay, without changing recovery", () => {
+    const res = { ...printed, aTriggerAt: 1000, bTriggerAt: 3850 };
+    expect(csvFeedDisposition(res)).toBe("printed");
+    const ev = interruptionLog.recordSplitTrigger({ source: "csv-feed", serial: "25X053100017U", result: res, now: 10000 })!;
+    expect(ev).toMatchObject({ kind: "split-trigger", side: "B", outcome: "printed-split", triggerGapMs: 2850, startedAt: 7150, endedAt: 10000 });
+    const line = describeInterruption(ev);
+    expect(line).toContain("code: 25X053100017U");
+    expect(line).toContain("printer: B");
+    expect(line).toContain("B triggered 2.85s after A");
+    expect(line).toContain("hold affected items for inspection");
+    expect(interruptionLog.recordSplitTrigger({ source: "csv-feed", serial: "X", result: { ...printed, aTriggerAt: 1, bTriggerAt: 5 } })).toBeNull();
   });
 });

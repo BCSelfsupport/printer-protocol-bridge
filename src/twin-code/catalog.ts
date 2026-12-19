@@ -48,8 +48,12 @@ export interface LedgerRecord {
   bottleIndex: number;
   /** Missed records only: why the code was not confirmed on both printers. */
   reason?: string;
-  /** Missed records only: printer the failure is attributed to. */
+  /** Printer the failure (missed) or late trigger (flagged print) is attributed to. */
   side?: "A" | "B" | "both" | "unknown";
+  /** Printed records only: both printers printed but their triggers were split. */
+  flag?: "split-trigger";
+  /** With flag "split-trigger": time between the two printers' triggers. */
+  triggerGapMs?: number;
 }
 
 export interface CatalogState {
@@ -290,7 +294,7 @@ class Catalog {
     return this.entries[this.state.nextIndex].serial;
   }
 
-  recordPrinted(serial: string, bottleIndex: number) {
+  recordPrinted(serial: string, bottleIndex: number, split?: { side: "A" | "B"; triggerGapMs: number } | null) {
     if (this.printedSet.has(serial)) {
       throw new DuplicateSerialError(serial);
     }
@@ -301,6 +305,7 @@ class Catalog {
       at: performance.now(),
       wallAt: Date.now(),
       bottleIndex,
+      ...(split ? { flag: "split-trigger" as const, side: split.side, triggerGapMs: split.triggerGapMs } : {}),
     });
     this.state = { ...this.state, consumedCount: this.state.consumedCount + 1 };
     this.scheduleSave();

@@ -7,11 +7,11 @@ import { twinDispatcher } from "./twinDispatcher";
 import { catalog } from "./catalog";
 import { interruptionLog } from "./interruptionLog";
 
-type Result = { ok: boolean; reason?: string; acks?: string; sawT?: boolean; rttMs?: number };
+type Result = { ok: boolean; reason?: string; acks?: string; sawT?: boolean; rttMs?: number; tT?: number };
 
 /** Stand-in for one printer's 1-1 session: holds the loaded code until told how it ended. */
 function fakePrinter() {
-  let pending: { acks: string; resolve: (r: Result) => void } | null = null;
+  let pending: { acks: string; tT?: number; resolve: (r: Result) => void } | null = null;
   const p = {
     printerId: 1,
     loaded: [] as string[],
@@ -24,8 +24,8 @@ function fakePrinter() {
       cur.resolve({ ok: false, reason, acks: cur.acks, sawT: cur.acks.includes("T") });
       return 1;
     },
-    trigger: () => { if (pending) pending.acks += "T"; },
-    complete: () => { const cur = pending!; pending = null; cur.resolve({ ok: true, rttMs: 5, acks: cur.acks + "C", sawT: cur.acks.includes("T") }); },
+    trigger: (at = 1000) => { if (pending) { pending.acks += "T"; pending.tT = at; } },
+    complete: () => { const cur = pending!; pending = null; cur.resolve({ ok: true, rttMs: 5, acks: cur.acks + "C", sawT: cur.acks.includes("T"), tT: cur.tT }); },
     isLoaded: () => !!pending,
   };
   return p;
@@ -80,5 +80,22 @@ describe("CSV production feed: stop handling", () => {
     expect(catalog.peek()).toBe(CODES[1]); // never issued again
     expect(interruptionLog.getEvents()).toMatchObject([{ serial: CODES[0], side: "B", kind: "partial", outcome: "missed" }]);
     expect(a.loaded).toHaveLength(1);
+  });
+
+  it("a pair whose second printer triggers late is still consumed once, but flagged with the late printer and delay", async () => {
+    a.trigger(1000); a.complete();
+    await flush();
+    expect(catalog.getRecords()).toHaveLength(0); // still waiting for B
+    b.trigger(3850); b.complete();
+    await flush();
+    expect(catalog.getRecords()).toMatchObject([{ outcome: "printed", serial: CODES[0], flag: "split-trigger", side: "B", triggerGapMs: 2850 }]);
+    expect(catalog.peek()).toBe(CODES[1]);
+    expect(interruptionLog.getEvents()).toMatchObject([{ serial: CODES[0], kind: "split-trigger", side: "B", outcome: "printed-split" }]);
+    // the next pair, triggered together, is clean
+    a.trigger(5000); b.trigger(5003); a.complete(); b.complete();
+    await flush();
+    expect(catalog.getRecords()[1]).toMatchObject({ outcome: "printed", serial: CODES[1] });
+    expect(catalog.getRecords()[1].flag).toBeUndefined();
+    expect(interruptionLog.getEvents()).toHaveLength(1);
   });
 });

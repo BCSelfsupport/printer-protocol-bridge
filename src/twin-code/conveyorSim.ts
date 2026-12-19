@@ -369,7 +369,8 @@ class ConveyorSim {
 
         if (res.ok) {
           try {
-            catalog.recordPrinted(serial, bottle.id);
+            const split = interruptionLog.recordSplitTrigger({ source: "conveyor", serial, result: res });
+            catalog.recordPrinted(serial, bottle.id, split ? { side: split.side as "A" | "B", triggerGapMs: split.triggerGapMs! } : null);
             bottle.state = "printed";
             bottle.cycleMs = cycleMs;
             bottle.skewMs = skewMs;

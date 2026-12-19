@@ -196,7 +196,7 @@ interface InFlight {
   readyNotified?: boolean;
   /** Every ACK char received for this entry, in order (diagnostics). */
   acks?: string;
-  resolve: (r: { ok: boolean; rttMs?: number; reason?: string; sawT?: boolean; acks?: string }) => void;
+  resolve: (r: { ok: boolean; rttMs?: number; reason?: string; sawT?: boolean; acks?: string; tT?: number }) => void;
   rTimer: ReturnType<typeof setTimeout>;
   cTimer: ReturnType<typeof setTimeout>;
 }
@@ -957,7 +957,7 @@ class PrinterSession {
   async sendMD(
     mdCommand: string,
     opts: { onReady?: () => void } = {},
-  ): Promise<{ ok: boolean; rttMs?: number; reason?: string; sawT?: boolean; acks?: string }> {
+  ): Promise<{ ok: boolean; rttMs?: number; reason?: string; sawT?: boolean; acks?: string; tT?: number }> {
     if (!this.active) return { ok: false, reason: 'not-active' };
 
     // Pace
@@ -967,8 +967,8 @@ class PrinterSession {
 
     const id = this.nextId++;
     const tSent = performance.now();
-    let resolve!: (r: { ok: boolean; rttMs?: number; reason?: string; sawT?: boolean; acks?: string }) => void;
-    const promise = new Promise<{ ok: boolean; rttMs?: number; reason?: string; sawT?: boolean; acks?: string }>(r => { resolve = r; });
+    let resolve!: (r: { ok: boolean; rttMs?: number; reason?: string; sawT?: boolean; acks?: string; tT?: number }) => void;
+    const promise = new Promise<{ ok: boolean; rttMs?: number; reason?: string; sawT?: boolean; acks?: string; tT?: number }>(r => { resolve = r; });
 
     const entry: InFlight = {
       id, tSent, resolve,
@@ -1033,7 +1033,7 @@ class PrinterSession {
     drained.forEach(p => {
       clearTimeout(p.rTimer); clearTimeout(p.cTimer);
       // Keep the replies already seen so a trigger before the abort is not lost.
-      p.resolve({ ok: false, reason, acks: p.acks ?? '', sawT: p.tT != null });
+      p.resolve({ ok: false, reason, acks: p.acks ?? '', sawT: p.tT != null, tT: p.tT });
     });
     return drained.length;
   }
@@ -1088,8 +1088,9 @@ class PrinterSession {
     }
   }
 
-  private complete(entry: InFlight, result: { ok: boolean; rttMs?: number; reason?: string; sawT?: boolean; acks?: string }) {
+  private complete(entry: InFlight, result: { ok: boolean; rttMs?: number; reason?: string; sawT?: boolean; acks?: string; tT?: number }) {
     if (result.acks == null) result = { ...result, acks: entry.acks ?? '' };
+    if (result.tT == null && entry.tT != null) result = { ...result, tT: entry.tT };
     const idx = this.inFlight.indexOf(entry);
     if (idx >= 0) this.inFlight.splice(idx, 1);
     clearTimeout(entry.rTimer); clearTimeout(entry.cTimer);
@@ -1130,6 +1131,9 @@ export interface TwinDispatchResult {
   aAcks?: string;
   bAcks?: string;
   bReason?: string;
+  /** performance.now() ms when each printer reported its trigger (T). */
+  aTriggerAt?: number;
+  bTriggerAt?: number;
 }
 
 export interface TwinDispatchOptions {
@@ -1605,7 +1609,14 @@ class TwinDispatcher {
         if (outcome === 'printed') {
           // Printed on both sides — account for it even if Stop was pressed
           // while it was in flight, so the code can never be issued again.
-          if (stillNext) { catalogModule.dispense(); this.recordMirroredPrint(serial); }
+          // Both printed, but if their triggers were split the late mark may
+          // be on a different item: flag it (reporting only, code stays used).
+          const split = interruptionLog.recordSplitTrigger({ source: 'csv-feed', serial, result: res });
+          if (split) console.warn('[TwinDispatcher] csv-feed: printed with split triggers', { serial, late: split.side, gapMs: split.triggerGapMs });
+          if (stillNext) {
+            catalogModule.dispense();
+            this.recordMirroredPrint(serial, undefined, split ? { side: split.side as 'A' | 'B', triggerGapMs: split.triggerGapMs! } : null);
+          }
           interruptionLog.resolve(serial, 'recovered');
         } else if (outcome === 'missed') {
           // A side saw the photocell but did not complete cleanly: treat the
@@ -1667,6 +1678,7 @@ class TwinDispatcher {
   private recordMirroredPrint(
     fedSerial?: string | null,
     miss?: { serial?: string | null; reason?: string; side?: 'A' | 'B' | 'both' | 'unknown' },
+    split?: { side: 'A' | 'B'; triggerGapMs: number } | null,
   ) {
     let serial: string | null = null;
     let bottleId: number;
@@ -1689,7 +1701,7 @@ class TwinDispatcher {
     const now = performance.now();
     if (serial) {
       try {
-        catalogModule.recordPrinted(serial, bottleId);
+        catalogModule.recordPrinted(serial, bottleId, split);
       } catch { /* dup guard — convert to miss */
         catalogModule.recordMissed(bottleId, { serial, reason: 'duplicate-serial' });
       }
@@ -2013,7 +2025,7 @@ class TwinDispatcher {
     // In autoCode, skip the ^MD push on B (printer auto-counts via ^AC slot).
     // Synthesize a successful side-B result so the bonded result aggregator
     // doesn't fault out and so the conveyor still records a clean print.
-    const pB: Promise<{ ok: boolean; rttMs?: number; reason?: string; sawT?: boolean; acks?: string }> = autoCode
+    const pB: Promise<{ ok: boolean; rttMs?: number; reason?: string; sawT?: boolean; acks?: string; tT?: number }> = autoCode
       ? Promise.resolve({ ok: true, rttMs: 0 })
       : b.sendMD(mdB, { onReady: () => { bReady = true; fireWhenReady(); } });
 
@@ -2034,7 +2046,7 @@ class TwinDispatcher {
     // sit on a 30s C-timeout waiting for an orphaned partner.
     let aborted = false;
     const watchSide = async (
-      p: Promise<{ ok: boolean; rttMs?: number; reason?: string; sawT?: boolean; acks?: string }>,
+      p: Promise<{ ok: boolean; rttMs?: number; reason?: string; sawT?: boolean; acks?: string; tT?: number }>,
       partner: PrinterSession,
     ) => {
       const r = await p;
@@ -2070,6 +2082,8 @@ class TwinDispatcher {
       bReason,
       aAcks: (rA as { acks?: string }).acks,
       bAcks: (rB as { acks?: string }).acks,
+      aTriggerAt: rA.tT,
+      bTriggerAt: rB.tT,
     };
   }
 
