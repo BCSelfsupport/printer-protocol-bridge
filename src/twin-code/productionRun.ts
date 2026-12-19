@@ -40,7 +40,7 @@ import {
   TWIN_DEFAULT_SPEED_LABEL,
 } from "./twinDispatcher";
 import { profilerBus } from "./profilerBus";
-import { computeHeadroom, cycleBudgetForBpm, DEFAULT_SAFETY_FACTOR } from "./throughputHeadroom";
+import { computeHeadroom, cycleBudgetForBpm, cycleSamplesForRun, runPace, DEFAULT_SAFETY_FACTOR } from "./throughputHeadroom";
 import { twinPairStore } from "./twinPairStore";
 import { autoCodeSerial } from "./autoCodeSerial";
 import { interruptionLog, describeInterruption, type InterruptionEvent } from "./interruptionLog";
@@ -662,8 +662,13 @@ export function downloadRunCSV(exp: ProductionRunExport) {
     ? { ...cvLive, ftPerMin: exp.meta.lineSnapshot.ftPerMin, pitchMm: exp.meta.lineSnapshot.pitchMm }
     : cvLive;
   const profile = twinDispatcher.getBoundProfile();
-  const samples = profilerBus.getSamples();
-  const headroom = computeHeadroom(samples, live.bpm);
+  // Speed figures come from THIS run only: the pace from its own print
+  // records, the printer cycle time from its own samples (when it has any).
+  const durationMs = (exp.meta.endedAt ?? Date.now()) - exp.meta.startedAt;
+  const pace = runPace(exp.records, durationMs);
+  const samples = cycleSamplesForRun(profilerBus.getSamples(), exp.records);
+  const headroom = computeHeadroom(samples, Number.isFinite(pace.runningBpm) ? pace.runningBpm : 0);
+  const n1 = (v: number, unit = "") => (Number.isFinite(v) ? v.toFixed(1) + unit : "n/a");
   const budget50 = cycleBudgetForBpm(50);
   const budget100 = cycleBudgetForBpm(100);
   const budget200 = cycleBudgetForBpm(200);
@@ -687,7 +692,9 @@ export function downloadRunCSV(exp: ProductionRunExport) {
     `# Bottle Ø (configured): ${live.bottleDiameterMm} mm`,
     `# Gap (pitch − Ø): ${Math.max(0, cv.pitchMm - live.bottleDiameterMm).toFixed(1)} mm`,
     `# Conveyor BPM (model): ${((cv.ftPerMin * 304.8 / 60) / cv.pitchMm * 60).toFixed(1)}`,
-    `# Measured BPM (rolling 60s avg): ${live.bpm.toFixed(1)}`,
+    `# Measured rate while running: ${n1(pace.runningBpm)} per min (typical gap ${n1(pace.medianIntervalMs, " ms")} between prints, n=${pace.intervalCount})`,
+    `# Average over the whole run, idle time included: ${n1(pace.averageBpm)} per min`,
+    `# Longest gap between prints: ${Number.isFinite(pace.longestGapMs) ? `${pace.longestGapMs.toFixed(0)} ms, before ${pace.longestGapSerial}` : "n/a"}`,
     `#`,
     `# === Twin pair binding ===`,
     `# A side subcommand: ^MD^${profile?.subA ?? "?"} (${profile?.subA === "BD" ? "DataMatrix native" : "Text"})`,
@@ -710,11 +717,19 @@ export function downloadRunCSV(exp: ProductionRunExport) {
     ] : []),
     `#`,
     `# === Throughput envelope (this run) ===`,
-    `# Cycle p95 (measured, n=${headroom.sampleCount}): ${Number.isFinite(headroom.cycleP95Ms) ? headroom.cycleP95Ms.toFixed(1) + " ms" : "n/a"}`,
-    `# Max sustainable BPM (cycle p95 × ${headroom.safetyFactor}× safety): ${Number.isFinite(headroom.maxSustainableBpm) ? headroom.maxSustainableBpm.toFixed(0) : "n/a"}`,
-    `# Headroom at measured BPM: ${Number.isFinite(headroom.headroomPct) ? (headroom.headroomPct >= 0 ? "+" : "") + headroom.headroomPct.toFixed(0) + "%" : "n/a"}`,
-    `# Verdict: ${headroom.verdict.toUpperCase()}`,
-    `# ${headroom.oneLiner}`,
+    ...(headroom.sampleCount > 0 ? [
+      `# Cycle p95 (measured, n=${headroom.sampleCount}): ${Number.isFinite(headroom.cycleP95Ms) ? headroom.cycleP95Ms.toFixed(1) + " ms" : "n/a"}`,
+      `# Max sustainable BPM (cycle p95 × ${headroom.safetyFactor}× safety): ${Number.isFinite(headroom.maxSustainableBpm) ? headroom.maxSustainableBpm.toFixed(0) : "n/a"}`,
+      `# Headroom at measured rate: ${Number.isFinite(headroom.headroomPct) ? (headroom.headroomPct >= 0 ? "+" : "") + headroom.headroomPct.toFixed(0) + "%" : "n/a"}`,
+      `# Verdict: ${headroom.verdict.toUpperCase()}`,
+      `# ${headroom.oneLiner}`,
+    ] : [
+      `# Rate demonstrated in this run: ${n1(pace.runningBpm)} per min, with ${exp.summary.missed} missed of ${exp.summary.total}`,
+      `# Maximum sustainable rate: NOT MEASURED in this run.`,
+      `#   In photocell-driven production the gap between prints follows the line,`,
+      `#   so it shows the rate that was run, not how fast the printers could go.`,
+      `#   Use a bench throughput test to establish the ceiling.`,
+    ]),
     `#`,
     `# === Reference: cycle-time budgets at common target BPMs (with ${headroom.safetyFactor}× safety) ===`,
     `# Target  50 BPM → cycle must be ≤ ${budget50.toFixed(0)} ms`,

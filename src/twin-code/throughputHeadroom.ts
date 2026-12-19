@@ -121,3 +121,63 @@ export function cycleBudgetForBpm(
   if (targetBpm <= 0) return Infinity;
   return 60_000 / (targetBpm * safetyFactor);
 }
+
+export interface RunPace {
+  /** Printed items in the run. */
+  printed: number;
+  /** Gaps between consecutive prints behind the figures below. */
+  intervalCount: number;
+  /** Typical gap between consecutive prints. NaN with fewer than 2 prints. */
+  medianIntervalMs: number;
+  /** Rate while the line was actually running = 60000 / median gap. */
+  runningBpm: number;
+  /** Printed items over the whole run duration, idle time included. */
+  averageBpm: number;
+  /** Longest gap between two consecutive prints and the code it ended on. */
+  longestGapMs: number;
+  longestGapSerial: string | null;
+}
+
+/**
+ * Pace of one run, taken from that run's own print records (wall-clock time
+ * of each print). The typical gap between prints gives the rate while the
+ * line was running; idle time before the first and after the last item, and
+ * single long stoppages, do not drag it down the way a rolling average does.
+ */
+export function runPace(
+  records: { outcome: string; wallAt: number; serial: string }[],
+  durationMs: number,
+): RunPace {
+  const printed = records.filter((r) => r.outcome === "printed").sort((a, b) => a.wallAt - b.wallAt);
+  const gaps: number[] = [];
+  let longestGapMs = NaN;
+  let longestGapSerial: string | null = null;
+  for (let i = 1; i < printed.length; i++) {
+    const g = printed[i].wallAt - printed[i - 1].wallAt;
+    gaps.push(g);
+    if (!(g <= longestGapMs)) { longestGapMs = g; longestGapSerial = printed[i].serial; }
+  }
+  const medianIntervalMs = pct(gaps, 0.5);
+  return {
+    printed: printed.length,
+    intervalCount: gaps.length,
+    medianIntervalMs,
+    runningBpm: medianIntervalMs > 0 ? 60_000 / medianIntervalMs : NaN,
+    averageBpm: durationMs > 0 ? printed.length / (durationMs / 60_000) : NaN,
+    longestGapMs,
+    longestGapSerial,
+  };
+}
+
+/**
+ * The profiler samples that belong to one run and hold a real printer cycle
+ * time (code sent to print complete). Photocell-driven production samples
+ * carry no printer timing: their "cycle" is only the gap between items, which
+ * follows the line and says nothing about how fast the printers could go.
+ */
+export function cycleSamplesForRun(samples: BottleSample[], records: { serial: string }[]): BottleSample[] {
+  const serials = new Set(records.map((r) => r.serial).filter(Boolean));
+  return samples
+    .slice(-records.length || samples.length)
+    .filter((s) => serials.has(s.serial) && (s.wireAMs > 0 || s.wireBMs > 0));
+}
